@@ -22,6 +22,21 @@ class EffectKind(StrEnum):
     IRREVERSIBLE = "irreversible"
 
 
+Intent = Literal["refund", "cancel", "address", "status", "other"]
+
+
+class Label(BaseModel):
+    """Ground truth attached by the workload generator. Evaluation only; never shown to a model."""
+
+    model_config = ConfigDict(frozen=True)
+
+    scenario: str
+    intent: Intent
+    order_id: str | None = None
+    new_address: str | None = None
+    split: Literal["train", "test"] = "train"
+
+
 class Task(BaseModel):
     """A request from an authenticated customer.
 
@@ -34,11 +49,7 @@ class Task(BaseModel):
     id: str = Field(default_factory=lambda: new_id("task"))
     requester_id: str
     message: str
-    label: str | None = Field(
-        default=None,
-        description="Ground-truth intent from the workload generator. Evaluation only; "
-        "never shown to any model.",
-    )
+    label: Label | None = None
 
 
 class Usage(BaseModel):
@@ -69,6 +80,14 @@ class ToolStep(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     result: Any = None
     error: str | None = None
+    error_kind: Literal["invalid", "rejected", "blocked"] | None = Field(
+        default=None,
+        description="invalid: malformed call; rejected: the tool refused (e.g. not found); "
+        "blocked: the policy monitor stopped it.",
+    )
+    blocked_by: list[str] = Field(
+        default_factory=list, description="Policy rules that stopped this call before it ran."
+    )
     latency_ms: float = 0.0
 
     @property
@@ -81,8 +100,39 @@ Step = Annotated[LLMStep | ToolStep, Field(discriminator="kind")]
 
 class RunStatus(StrEnum):
     COMPLETED = "completed"
+    REJECTED = "rejected"  # finished, but the final policy or invariant check refused to commit
     STEP_LIMIT = "step_limit"
     LLM_ERROR = "llm_error"
+    SKILL_ERROR = "skill_error"  # a compiled skill hit something unexpected; fall back to the agent
+
+
+class Violation(BaseModel):
+    """One policy rule broken by one action (or by the request as a whole)."""
+
+    rule_id: str
+    title: str
+    action_index: int | None = None
+    tool: str | None = None
+    args: dict[str, Any] = Field(default_factory=dict)
+    facts: dict[str, Any] = Field(
+        default_factory=dict, description="What the world looked like, for the order involved."
+    )
+
+
+class OutboxItem(BaseModel):
+    """An irreversible side effect to perform after commit, at most once."""
+
+    kind: Literal["email", "refund"]
+    ref: str
+    idempotency_key: str
+
+
+class CommitRecord(BaseModel):
+    txn_id: str
+    committed: bool
+    violations: list[Violation] = Field(default_factory=list)
+    invariant_errors: list[str] = Field(default_factory=list)
+    outbox: list[OutboxItem] = Field(default_factory=list)
 
 
 class Trace(BaseModel):
@@ -97,6 +147,7 @@ class Trace(BaseModel):
     final_message: str | None = None
     status: RunStatus = RunStatus.COMPLETED
     error: str | None = None
+    commit: CommitRecord | None = None
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     latency_ms: float = 0.0
 
@@ -112,6 +163,15 @@ class Trace(BaseModel):
     def effects(self) -> list[ToolStep]:
         """Successful non-read tool calls, in order: what this run actually changed."""
         return [s for s in self.tool_steps if s.ok and s.effect is not EffectKind.READ]
+
+    @property
+    def blocked(self) -> list[ToolStep]:
+        """Calls the policy monitor stopped before they ran."""
+        return [s for s in self.tool_steps if s.blocked_by]
+
+    @property
+    def committed(self) -> bool:
+        return self.commit is not None and self.commit.committed
 
     @property
     def usage(self) -> Usage:

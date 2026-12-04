@@ -9,6 +9,7 @@ dependencies = [
     "pydantic-settings>=2.6",
     "rich>=13.7",
     "typer>=0.12",
+    "z3-solver>=4.13",
 ]
 
 [project.scripts]
@@ -38,6 +39,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["tests/fixtures"]  # skill-language sources, not Python modules
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

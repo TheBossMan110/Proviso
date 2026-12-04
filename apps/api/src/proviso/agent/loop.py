@@ -1,4 +1,9 @@
-"""A tool-calling agent loop that records everything it does as a ``Trace``."""
+"""A tool-calling agent loop that records everything it does as a ``Trace``.
+
+The agent runs inside a ``Transaction``: its writes go to a private fork, every write is checked
+by the policy monitor first, and nothing reaches the real world unless the finished request
+passes the final policy and invariant checks.
+"""
 
 from __future__ import annotations
 
@@ -11,9 +16,11 @@ from typing import Any
 from proviso.agent.prompts import build_system_prompt, load_policy, wrap_customer_message
 from proviso.core.errors import LLMError
 from proviso.core.types import LLMStep, RunStatus, Task, ToolStep, Trace
+from proviso.execution.transaction import Transaction
 from proviso.llm.gateway import LLMGateway
 from proviso.llm.types import ChatRequest, ChatResponse
-from proviso.world.runtime import ToolRuntime
+from proviso.spec.model import Spec
+from proviso.spec.northwind import NORTHWIND
 from proviso.world.store import World
 from proviso.world.tools import REGISTRY, ToolSpec
 
@@ -36,15 +43,17 @@ class ReferenceAgent:
         *,
         registry: Mapping[str, ToolSpec] = REGISTRY,
         policy: str | None = None,
+        spec: Spec = NORTHWIND,
     ) -> None:
         self._gateway = gateway
         self._config = config
         self._registry = registry
+        self._spec = spec
         self._policy = policy if policy is not None else load_policy()
         self._tools = [spec.openai_tool() for spec in registry.values()]
 
     async def run(self, task: Task, world: World) -> Trace:
-        runtime = ToolRuntime(world, self._registry)
+        txn = Transaction(world, task.requester_id, spec=self._spec, registry=self._registry)
         trace = Trace(task=task, model=self._config.model, world_seed=world.seed)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": build_system_prompt(task.requester_id, self._policy)},
@@ -78,7 +87,7 @@ class ReferenceAgent:
                     break
                 messages.append(assistant_message(response))
                 for call in response.tool_calls:
-                    step = runtime.execute(call.id, call.name, call.arguments)
+                    step = txn.execute(call.id, call.name, call.arguments)
                     trace.steps.append(step)
                     messages.append(
                         {
@@ -92,6 +101,12 @@ class ReferenceAgent:
         except LLMError as exc:
             trace.status = RunStatus.LLM_ERROR
             trace.error = f"{type(exc).__name__}: {exc}"
+        if trace.status is RunStatus.COMPLETED:
+            trace.commit = txn.commit()
+            if not trace.commit.committed:
+                trace.status = RunStatus.REJECTED
+        else:
+            txn.rollback()  # an unfinished request changes nothing
         trace.latency_ms = (time.perf_counter() - started) * 1000
         return trace
 

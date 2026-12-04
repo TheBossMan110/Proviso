@@ -35,6 +35,8 @@ class World:
     def __init__(self, state: WorldState) -> None:
         self._state = state
         self.journal: list[Effect] = []
+        self.version = 0
+        """Bumped on every change, so a transaction can tell if the world moved under it."""
 
     @property
     def state(self) -> WorldState:
@@ -58,6 +60,12 @@ class World:
         """An independent copy. Changes to the fork never reach this world."""
         return World(self._state.model_copy(deep=True))
 
+    def replace(self, state: WorldState, effects: list[Effect]) -> None:
+        """Adopt a fork's state in one step. Used by ``Transaction.commit``."""
+        self._state = state
+        self.journal.extend(effects)
+        self.version += 1
+
     def apply(self, effect: Effect) -> str:
         """Apply one change and return the id of whatever it created or touched."""
         if isinstance(effect, RefundIssued):
@@ -75,6 +83,7 @@ class World:
         else:
             assert_never(effect)
         self.journal.append(effect)
+        self.version += 1
         return ref
 
     def _require_order(self, order_id: str) -> Order:

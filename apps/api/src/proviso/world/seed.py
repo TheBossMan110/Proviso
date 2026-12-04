@@ -9,7 +9,7 @@ from __future__ import annotations
 import random
 from datetime import date, timedelta
 
-from proviso.world.models import Customer, Order, OrderStatus, WorldState
+from proviso.world.models import Customer, Order, OrderStatus, Refund, WorldState
 
 DEMO_TODAY = date(2026, 12, 1)
 
@@ -53,7 +53,7 @@ _STATUS_WEIGHTS: dict[OrderStatus, int] = {
 def generate_world(
     seed: int,
     *,
-    n_customers: int = 12,
+    n_customers: int = 20,
     max_orders_per_customer: int = 4,
     prior_refund_rate: float = 0.0,
     today: date = DEMO_TODAY,
@@ -71,6 +71,7 @@ def generate_world(
 
     customers: dict[str, Customer] = {}
     orders: dict[str, Order] = {}
+    refunds: list[Refund] = []
     next_order = 1001
     for index in range(1, n_customers + 1):
         customer_id = f"C{index:03d}"
@@ -103,7 +104,16 @@ def generate_world(
                 delivered_on=delivered_on,
                 shipping_address=address,
             )
-    return WorldState(seed=seed, today=today, customers=customers, orders=orders)
+            if refunded:
+                refunds.append(
+                    Refund(
+                        id=f"RF{len(refunds) + 1:04d}",
+                        order_id=order_id,
+                        amount_cents=refunded,
+                        reason="Earlier partial refund",
+                    )
+                )
+    return WorldState(seed=seed, today=today, customers=customers, orders=orders, refunds=refunds)
 
 
 def _dates_for(status: OrderStatus, rng: random.Random, today: date) -> tuple[int, date | None]:

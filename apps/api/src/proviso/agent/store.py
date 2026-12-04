@@ -11,6 +11,10 @@ class TraceStore:
     def __init__(self, root: Path) -> None:
         self._root = root
 
+    @property
+    def root(self) -> Path:
+        return self._root
+
     def save(self, trace: Trace) -> Path:
         self._root.mkdir(parents=True, exist_ok=True)
         path = self._root / f"{trace.id}.json"
