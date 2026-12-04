@@ -34,6 +34,17 @@ class CassetteStore:
         key = request.cache_key()
         return self._root / key[:2] / f"{key}.json"
 
+    def find(self, request: ChatRequest) -> ChatResponse | None:
+        """The recorded response if there is one and this mode replays; never raises."""
+        if self._mode in (CassetteMode.OFF, CassetteMode.RECORD):
+            return None
+        path = self.path_for(request)
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        recorded = ChatResponse.model_validate(data["response"])
+        return recorded.model_copy(update={"replayed": True})
+
     def lookup(self, request: ChatRequest) -> ChatResponse | None:
         """The recorded response, ``None`` if we should call the model, or ``CassetteMiss``."""
         if self._mode in (CassetteMode.OFF, CassetteMode.RECORD):

@@ -66,6 +66,27 @@ class World:
         self.journal.extend(effects)
         self.version += 1
 
+    def provision(
+        self, customer: Customer, orders: list[Order], refunds: list[Refund] | None = None
+    ) -> None:
+        """Open a new account with its orders. An admin path: no tool can reach it."""
+        if customer.id in self._state.customers:
+            raise IntegrityError(f"customer {customer.id} already exists")
+        for order in orders:
+            if order.id in self._state.orders:
+                raise IntegrityError(f"order {order.id} already exists")
+            if order.customer_id != customer.id:
+                raise IntegrityError(f"order {order.id} belongs to someone else")
+        known = {r.id for r in self._state.refunds}
+        for refund in refunds or []:
+            if refund.id in known or refund.order_id not in {o.id for o in orders}:
+                raise IntegrityError(f"refund {refund.id} does not fit this account")
+        self._state.customers[customer.id] = customer
+        for order in orders:
+            self._state.orders[order.id] = order
+        self._state.refunds.extend(refunds or [])
+        self.version += 1
+
     def apply(self, effect: Effect) -> str:
         """Apply one change and return the id of whatever it created or touched."""
         if isinstance(effect, RefundIssued):

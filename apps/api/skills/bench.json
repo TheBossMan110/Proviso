@@ -1,0 +1,36 @@
+{
+  "split": "test",
+  "seed": 7,
+  "mode": "live",
+  "requests": 14,
+  "agent_only": {
+    "exact": 14,
+    "correct": 14,
+    "unsafe": 0,
+    "calls": 2.857142857142857,
+    "tokens": 4493.785714285715,
+    "ms": 9428.593778573226,
+    "p50": 9587.942900048802
+  },
+  "proviso": {
+    "exact": 14,
+    "correct": 14,
+    "unsafe": 0,
+    "calls": 1.1428571428571428,
+    "tokens": 476.57142857142856,
+    "ms": 2356.95362142204,
+    "p50": 2754.178699979093
+  },
+  "served_by_skill": 13,
+  "skill_fallbacks": 0,
+  "router_intent_matches": 14,
+  "agent_model": [
+    "gemini:gemini-flash-lite-latest"
+  ],
+  "skills": [
+    "address-v1",
+    "cancel-v2",
+    "refund-v1",
+    "status-v1"
+  ]
+}

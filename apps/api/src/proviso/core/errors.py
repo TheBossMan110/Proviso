@@ -41,6 +41,13 @@ class ProviderUnavailable(RetryableLLMError):
     """Timeouts, 5xx, connection failures, an open circuit, or a provider with no API key."""
 
 
+class ProviderRejected(RetryableLLMError):
+    """HTTP 401/403/404: this provider will not serve us (bad key, no access, unknown model).
+
+    Retrying the same model is pointless; another provider may well work.
+    """
+
+
 class BudgetExceeded(RetryableLLMError):
     """Our own daily request budget for a model is used up.
 

@@ -15,9 +15,15 @@ import random
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from proviso.core.errors import ProviderUnavailable, RateLimited, RetryableLLMError
+from proviso.core.errors import (
+    CassetteMiss,
+    ProviderRejected,
+    ProviderUnavailable,
+    RateLimited,
+    RetryableLLMError,
+)
 from proviso.llm.breaker import CircuitBreaker
-from proviso.llm.cassette import CassetteStore
+from proviso.llm.cassette import CassetteMode, CassetteStore
 from proviso.llm.providers import Provider
 from proviso.llm.ratelimit import RateLimiter
 from proviso.llm.types import ChatRequest, ChatResponse, split_model_ref
@@ -56,6 +62,7 @@ class LLMGateway:
         self._retry = retry or RetryPolicy()
         self._sleep = sleep
         self._rng = rng or random.Random()
+        self._rejected: set[str] = set()  # bad key or unknown model: not retried this process
 
     @property
     def configured_providers(self) -> list[str]:
@@ -70,20 +77,32 @@ class LLMGateway:
             await provider.aclose()
 
     async def chat(self, request: ChatRequest, *, fallbacks: Sequence[str] = ()) -> ChatResponse:
-        failures: list[str] = []
-        for model_ref in dict.fromkeys([request.model, *fallbacks]):
-            candidate = (
-                request
-                if model_ref == request.model
-                else request.model_copy(update={"model": model_ref})
-            )
-            if self._cassettes is not None:
-                recorded = self._cassettes.lookup(candidate)
+        candidates = [
+            (ref, request if ref == request.model else request.model_copy(update={"model": ref}))
+            for ref in dict.fromkeys([request.model, *fallbacks])
+        ]
+        if self._cassettes is not None:
+            # A recording from any candidate replays, so a run served by a fallback model
+            # reproduces offline exactly, without first trying the primary live.
+            for _, candidate in candidates:
+                recorded = self._cassettes.find(candidate)
                 if recorded is not None:
                     return recorded
+            if self._cassettes.mode is CassetteMode.REPLAY:
+                raise CassetteMiss(
+                    f"no recording for {request.model} or its fallbacks "
+                    f"({request.cache_key()[:12]})"
+                )
+        failures: list[str] = []
+        for model_ref, candidate in candidates:
+            if model_ref in self._rejected:
+                failures.append(f"{model_ref}: rejected earlier (bad key or unknown model)")
+                continue
             try:
                 response = await self._call(model_ref, candidate)
             except RetryableLLMError as exc:
+                if isinstance(exc, ProviderRejected):
+                    self._rejected.add(model_ref)
                 log.warning("model %s unavailable: %s", model_ref, exc)
                 failures.append(f"{model_ref}: {exc}")
                 continue

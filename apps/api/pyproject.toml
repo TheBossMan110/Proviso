@@ -4,11 +4,17 @@ version = "0.1.0"
 description = "Verification-first compiler for AI agents: repeated agent work becomes code that is proven to follow your policy."
 requires-python = ">=3.12"
 dependencies = [
+    "aiosqlite>=0.20",
+    "asyncpg>=0.30",
+    "fastapi>=0.115",
     "httpx>=0.27",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
+    "pyjwt>=2.10",
     "rich>=13.7",
+    "sqlalchemy[asyncio]>=2.0.36",
     "typer>=0.12",
+    "uvicorn[standard]>=0.32",
     "z3-solver>=4.13",
 ]
 
@@ -35,11 +41,12 @@ packages = ["src/proviso"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["tests/fixtures"]  # skill-language sources, not Python modules
+extend-exclude = ["tests/fixtures", "skills", "ablations"]  # skill-language sources, not modules
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
@@ -48,3 +55,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["z3", "z3.*"]
+ignore_missing_imports = true

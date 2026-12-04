@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from proviso.core.errors import CassetteMiss, LLMError, ProviderUnavailable, RateLimited
+from proviso.core.errors import (
+    CassetteMiss,
+    LLMError,
+    ProviderRejected,
+    ProviderUnavailable,
+    RateLimited,
+)
 from proviso.llm.breaker import CircuitBreaker
 from proviso.llm.cassette import CassetteMode, CassetteStore
 from proviso.llm.gateway import LLMGateway, RetryPolicy
@@ -51,6 +57,18 @@ async def test_replay_mode_never_calls_a_provider(tmp_path: Path) -> None:
     with pytest.raises(CassetteMiss):
         await gateway.chat(request())
     assert provider.calls == []
+
+
+async def test_a_run_served_by_a_fallback_replays_offline(tmp_path: Path) -> None:
+    down = ScriptedProvider(lambda _: ProviderRejected("HTTP 401: invalid api key"))
+    live = LLMGateway(
+        {"fake": down, "b": answer("B")}, cassettes=CassetteStore(tmp_path, CassetteMode.AUTO)
+    )
+    assert (await live.chat(request(), fallbacks=["b:m"])).content == "B"
+
+    offline = LLMGateway({}, cassettes=CassetteStore(tmp_path, CassetteMode.REPLAY))
+    replayed = await offline.chat(request(), fallbacks=["b:m"])
+    assert replayed.content == "B" and replayed.replayed
 
 
 async def test_rate_limit_retry_honours_retry_after() -> None:
@@ -101,6 +119,15 @@ async def test_non_retryable_errors_surface_immediately() -> None:
     gateway = LLMGateway({"fake": provider, "b": answer("B")}, sleep=FakeSleep())
     with pytest.raises(LLMError, match="400"):
         await gateway.chat(request(), fallbacks=["b:m"])
+    assert len(provider.calls) == 1
+
+
+async def test_a_rejected_key_moves_on_to_the_next_provider_without_retrying() -> None:
+    provider = ScriptedProvider(lambda _: ProviderRejected("HTTP 401: invalid api key"))
+    gateway = LLMGateway({"fake": provider, "b": answer("B")}, sleep=FakeSleep())
+    response = await gateway.chat(request(), fallbacks=["b:m"])
+    assert response.content == "B"
+    await gateway.chat(request(text="again"), fallbacks=["b:m"])
     assert len(provider.calls) == 1
 
 

@@ -6,8 +6,8 @@ import httpx
 import pytest
 import respx
 
-from proviso.core.errors import LLMError, ProviderUnavailable, RateLimited
-from proviso.llm.providers import PROVIDER_SPECS, OpenAICompatibleProvider
+from proviso.core.errors import LLMError, ProviderRejected, ProviderUnavailable, RateLimited
+from proviso.llm.providers import PROVIDER_SPECS, OpenAICompatibleProvider, build_body
 from proviso.llm.types import ChatRequest
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -94,13 +94,16 @@ async def test_429_with_retry_after_ms() -> None:
 
 
 @respx.mock
-@pytest.mark.parametrize(("status", "error"), [(500, ProviderUnavailable), (400, LLMError)])
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(500, ProviderUnavailable), (401, ProviderRejected), (404, ProviderRejected), (400, LLMError)],
+)
 async def test_status_codes_map_to_errors(status: int, error: type[Exception]) -> None:
     respx.post(URL).mock(return_value=httpx.Response(status, text="nope"))
     with pytest.raises(error) as info:
         await provider().complete("m", request())
     if status == 400:
-        assert not isinstance(info.value, ProviderUnavailable)
+        assert not isinstance(info.value, ProviderUnavailable | ProviderRejected)
 
 
 @respx.mock
@@ -115,3 +118,13 @@ async def test_malformed_completion_is_retryable() -> None:
     respx.post(URL).mock(return_value=httpx.Response(200, json={"unexpected": True}))
     with pytest.raises(ProviderUnavailable, match="malformed"):
         await provider().complete("m", request())
+
+
+def test_least_reasoning_is_sent_the_way_each_provider_understands_it() -> None:
+    def body(provider: str, effort: str) -> dict[str, object]:
+        req = ChatRequest(model="x:m", messages=[], reasoning_effort=effort)  # type: ignore[arg-type]
+        return build_body("m", req, PROVIDER_SPECS[provider])
+
+    assert body("groq", "low")["reasoning_effort"] == "low"  # gpt-oss: low is the minimum
+    assert "reasoning_effort" not in body("gemini", "low")  # Flash-Lite: no thinking at all
+    assert body("gemini", "medium")["reasoning_effort"] == "medium"

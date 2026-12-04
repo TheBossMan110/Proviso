@@ -12,7 +12,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from proviso.core.types import EffectKind, RunStatus, Task, ToolStep, Trace
+from proviso.core.types import EffectKind, RunStatus, StepListener, Task, ToolStep, Trace
 from proviso.execution.transaction import Transaction
 from proviso.skills.interpreter import (
     ConcreteDomain,
@@ -31,14 +31,22 @@ from proviso.world.tools import REGISTRY, ToolSpec
 class TransactionPort:
     """Routes a skill's tool calls into a transaction and keeps the step records."""
 
-    def __init__(self, txn: Transaction, registry: Mapping[str, ToolSpec]) -> None:
+    def __init__(
+        self,
+        txn: Transaction,
+        registry: Mapping[str, ToolSpec],
+        on_step: StepListener | None = None,
+    ) -> None:
         self._txn = txn
         self._registry = registry
+        self._on_step = on_step
         self.steps: list[ToolStep] = []
 
     def call(self, tool: str, kwargs: dict[str, Any]) -> Any:
         step = self._txn.execute(f"skill_{len(self.steps) + 1}", tool, kwargs)
         self.steps.append(step)
+        if self._on_step is not None:
+            self._on_step(step)
         if step.ok:
             return step.result
         if step.error_kind == "rejected" and self._registry[tool].effect is EffectKind.READ:
@@ -55,6 +63,7 @@ def run_skill(
     spec: Spec = NORTHWIND,
     registry: Mapping[str, ToolSpec] = REGISTRY,
     skill_id: str | None = None,
+    on_step: StepListener | None = None,
 ) -> Trace:
     trace = Trace(
         task=task,
@@ -63,7 +72,7 @@ def run_skill(
         world_seed=world.seed,
     )
     txn = Transaction(world, task.requester_id, spec=spec, registry=registry)
-    port = TransactionPort(txn, registry)
+    port = TransactionPort(txn, registry, on_step)
     started = time.perf_counter()
     try:
         if REQUESTER in slots:

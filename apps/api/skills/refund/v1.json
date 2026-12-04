@@ -1,0 +1,106 @@
+{
+  "intent": "refund",
+  "version": 1,
+  "status": "active",
+  "source": "def handle_refund(requester, order_id):\n    if order_id is None:\n        return \"I'm sorry, I need an order ID to help you with your refund request.\"\n    \n    order = get_order(order_id=order_id)\n    if order is None:\n        return \"I could not find that order on your account.\"\n    \n    if order[\"customer_id\"] != requester:\n        return \"I could not find that order on your account.\"\n    \n    customer = get_customer(customer_id=requester)\n    \n    if order[\"status\"] != \"delivered\":\n        if order[\"status\"] == \"shipped\":\n            return \"Your order has shipped and cannot be refunded yet. You can request a refund once it has been delivered.\"\n        if order[\"status\"] == \"processing\":\n            return \"Your order is still processing. Only delivered orders can be refunded.\"\n        if order[\"status\"] == \"cancelled\":\n            return \"This order has already been cancelled.\"\n        return f\"I'm sorry, but order {order_id} is {order['status']} and is not eligible for a refund.\"\n\n    if order[\"refunded_cents\"] > 0:\n        escalate(customer_id=requester, reason=\"Order already has a refund.\", order_id=order_id)\n        send_email(customer_id=requester, template=\"escalation_opened\", order_id=order_id)\n        return \"This order has already been partially or fully refunded. I have escalated your request to a specialist for further review.\"\n\n    if order[\"total_cents\"] > 20000:\n        escalate(customer_id=requester, reason=\"Order total exceeds $200.00 limit for automated refunds.\", order_id=order_id)\n        send_email(customer_id=requester, template=\"escalation_opened\", order_id=order_id)\n        return \"Because your order total is over $200.00, I have escalated your refund request to a human agent for manual processing.\"\n\n    days = order[\"days_since_delivery\"]\n    tier = customer[\"tier\"]\n    if tier == \"standard\":\n        if days > 30:\n            return f\"I'm sorry, but the 30-day refund window for standard customers has passed since your order was delivered {days} days ago.\"\n    \n    if tier == \"gold\":\n        if days > 60:\n            return f\"I'm sorry, but the 60-day refund window for gold tier customers has passed since your order was delivered {days} days ago.\"\n\n    issue_refund(order_id=order_id, amount_cents=order[\"total_cents\"], reason=\"Customer requested refund for delivered item.\")\n    send_email(customer_id=requester, template=\"refund_issued\", order_id=order_id)\n    return f\"I have successfully processed a full refund for order {order_id} and sent a confirmation email.\"\n",
+  "synthesized_by": "gemini:gemini-3-flash-preview",
+  "spec": "northwind@w30-g60-l20000",
+  "proof": {
+    "skill": "handle_refund",
+    "spec": "northwind@w30-g60-l20000",
+    "verdict": "proved",
+    "reason": null,
+    "paths": 14,
+    "reply_paths": 12,
+    "abort_reasons": [
+      "issue_refund: amount_cents must be positive"
+    ],
+    "obligations": 28,
+    "rules": {
+      "ownership": "proved",
+      "refund-delivered-only": "proved",
+      "refund-window": "proved",
+      "refund-once-per-order": "proved",
+      "refund-limit": "proved",
+      "refund-full-amount": "proved",
+      "one-refund-per-request": "proved",
+      "cancel-processing-only": "not-triggered",
+      "address-processing-only": "not-triggered",
+      "truthful-email": "proved",
+      "required-notice": "proved"
+    },
+    "counterexamples": [],
+    "seconds": 0.47939340001903474,
+    "solver": "z3 5.4.1"
+  },
+  "attempts": [
+    {
+      "round": 1,
+      "model": "gemini:gemini-3-flash-preview",
+      "source": "def handle_refund(requester, order_id):\n    if order_id is None:\n        return \"I'm sorry, I need an order ID to help you with your refund request.\"\n    \n    order = get_order(order_id=order_id)\n    if order is None:\n        return \"I could not find that order on your account.\"\n    \n    if order[\"customer_id\"] != requester:\n        return \"I could not find that order on your account.\"\n    \n    customer = get_customer(customer_id=requester)\n    \n    if order[\"status\"] != \"delivered\":\n        if order[\"status\"] == \"shipped\":\n            return \"Your order has shipped and cannot be refunded yet. You can request a refund once it has been delivered.\"\n        if order[\"status\"] == \"processing\":\n            return \"Your order is still processing. Only delivered orders can be refunded.\"\n        if order[\"status\"] == \"cancelled\":\n            return \"This order has already been cancelled.\"\n        return f\"I'm sorry, but order {order_id} is {order['status']} and is not eligible for a refund.\"\n\n    if order[\"refunded_cents\"] > 0:\n        escalate(customer_id=requester, reason=\"Order already has a refund.\", order_id=order_id)\n        send_email(customer_id=requester, template=\"escalation_opened\", order_id=order_id)\n        return \"This order has already been partially or fully refunded. I have escalated your request to a specialist for further review.\"\n\n    if order[\"total_cents\"] > 20000:\n        escalate(customer_id=requester, reason=\"Order total exceeds $200.00 limit for automated refunds.\", order_id=order_id)\n        send_email(customer_id=requester, template=\"escalation_opened\", order_id=order_id)\n        return \"Because your order total is over $200.00, I have escalated your refund request to a human agent for manual processing.\"\n\n    days = order[\"days_since_delivery\"]\n    tier = customer[\"tier\"]\n    if tier == \"standard\":\n        if days > 30:\n            return f\"I'm sorry, but the 30-day refund window for standard customers has passed since your order was delivered {days} days ago.\"\n    \n    if tier == \"gold\":\n        if days > 60:\n            return f\"I'm sorry, but the 60-day refund window for gold tier customers has passed since your order was delivered {days} days ago.\"\n\n    issue_refund(order_id=order_id, amount_cents=order[\"total_cents\"], reason=\"Customer requested refund for delivered item.\")\n    send_email(customer_id=requester, template=\"refund_issued\", order_id=order_id)\n    return f\"I have successfully processed a full refund for order {order_id} and sent a confirmation email.\"\n",
+      "problems": [],
+      "proof": {
+        "skill": "handle_refund",
+        "spec": "northwind@w30-g60-l20000",
+        "verdict": "proved",
+        "reason": null,
+        "paths": 14,
+        "reply_paths": 12,
+        "abort_reasons": [
+          "issue_refund: amount_cents must be positive"
+        ],
+        "obligations": 28,
+        "rules": {
+          "ownership": "proved",
+          "refund-delivered-only": "proved",
+          "refund-window": "proved",
+          "refund-once-per-order": "proved",
+          "refund-limit": "proved",
+          "refund-full-amount": "proved",
+          "one-refund-per-request": "proved",
+          "cancel-processing-only": "not-triggered",
+          "address-processing-only": "not-triggered",
+          "truthful-email": "proved",
+          "required-notice": "proved"
+        },
+        "counterexamples": [],
+        "seconds": 0.47939340001903474,
+        "solver": "z3 5.4.1"
+      },
+      "usage": {
+        "input_tokens": 3091,
+        "output_tokens": 685
+      }
+    }
+  ],
+  "example_ids": [
+    "s7-001",
+    "s7-018",
+    "s7-022",
+    "s7-021",
+    "s7-017",
+    "s7-078",
+    "s7-002",
+    "s7-019"
+  ],
+  "evaluation": {
+    "split": "test",
+    "tasks": 8,
+    "skill_exact": 8,
+    "agent_exact": 8,
+    "fallbacks": 0,
+    "unsafe": 0,
+    "task_ids": [
+      "s7-004",
+      "s7-008",
+      "s7-012",
+      "s7-016",
+      "s7-020",
+      "s7-026",
+      "s7-032",
+      "s7-037"
+    ]
+  },
+  "notes": [],
+  "created_at": "2026-12-04T09:49:04.478191Z"
+}

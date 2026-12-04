@@ -1,4 +1,4 @@
-"""Developer CLI: inspect the world, run and record the agent, score runs, run skills."""
+"""Developer CLI: the world, the agent, recorded runs, and the compile/prove/serve pipeline."""
 
 import asyncio
 import json
@@ -14,13 +14,23 @@ from rich.table import Table
 
 from proviso.agent.loop import AgentConfig, ReferenceAgent
 from proviso.agent.store import TraceStore
+from proviso.compiler.pipeline import compile_intents
+from proviso.compiler.registry import SkillRecord, SkillRegistry
+from proviso.compiler.router import Router
+from proviso.compiler.synthesize import SLOTS
 from proviso.config import Settings
 from proviso.core.types import LLMStep, RunStatus, Task, Trace, Violation
 from proviso.llm.cassette import CassetteMode
 from proviso.llm.factory import build_gateway
+from proviso.llm.gateway import LLMGateway
 from proviso.llm.providers import PROVIDER_SPECS
 from proviso.llm.ratelimit import QuotaLedger, RateLimiter
-from proviso.skills import SkillRejected, parse_skill, run_skill
+from proviso.prover import ProofResult, replay, reproduces
+from proviso.prover import prove as prove_skill
+from proviso.serving.server import Server
+from proviso.skills import SkillProgram, SkillRejected, parse_skill, run_skill
+from proviso.spec.model import Spec
+from proviso.spec.northwind import NORTHWIND, northwind_spec
 from proviso.workload import generate_workload, score
 from proviso.workload.oracle import Score, committed_violations
 from proviso.world.seed import generate_world
@@ -280,13 +290,7 @@ def skill(
     seed: Annotated[int, typer.Option(help="World seed.")] = 7,
 ) -> None:
     """Validate a skill file and run it on the demo world. No model calls."""
-    try:
-        program = parse_skill(path.read_text(encoding="utf-8"))
-    except SkillRejected as exc:
-        console.print("[red]Skill rejected:[/red]")
-        for problem in exc.problems:
-            console.print(f"  - {escape(problem)}")
-        raise typer.Exit(code=1) from None
+    program = _load_skill(path)
     slots: dict[str, str | None] = dict.fromkeys(program.slots)
     for item in slot or []:
         name, _, value = item.partition("=")
@@ -321,6 +325,404 @@ def providers() -> None:
     console.print(
         f"Roles: agent={settings.proviso_agent_model}  router={settings.proviso_router_model}  "
         f"synth={settings.proviso_synth_model}"
+    )
+
+
+def _router(settings: Settings, gateway: LLMGateway) -> Router:
+    return Router(
+        gateway, settings.proviso_router_model, fallbacks=settings.proviso_router_fallbacks
+    )
+
+
+def _with_cassettes(settings: Settings, mode: CassetteMode | None) -> Settings:
+    if mode is None:
+        return settings
+    return settings.model_copy(update={"proviso_cassette_mode": mode})
+
+
+@app.command()
+def route(
+    message: Annotated[str, typer.Argument(help="The customer's message.")],
+    cassettes: Annotated[
+        CassetteMode | None, typer.Option(help="Recording mode for model calls.")
+    ] = None,
+) -> None:
+    """Classify one message with the router. Its output is untrusted by design."""
+    settings = _with_cassettes(Settings(), cassettes)
+
+    async def go() -> None:
+        gateway = build_gateway(settings)
+        try:
+            result, response = await _router(settings, gateway).route(message)
+        finally:
+            await gateway.aclose()
+        console.print_json(result.model_dump_json())
+        if response is None:
+            console.print("[yellow]No router model reachable: this goes to the agent.[/yellow]")
+        else:
+            console.print(
+                f"[dim]{response.model} in={response.usage.input_tokens} "
+                f"out={response.usage.output_tokens} {response.latency_ms:.0f}ms"
+                f"{' (replayed)' if response.replayed else ''}[/dim]"
+            )
+
+    asyncio.run(go())
+
+
+def _load_skill(path: Path) -> SkillProgram:
+    try:
+        return parse_skill(path.read_text(encoding="utf-8"))
+    except SkillRejected as exc:
+        console.print("[red]Skill rejected by the language checker:[/red]")
+        for problem in exc.problems:
+            console.print(f"  - {escape(problem)}")
+        raise typer.Exit(code=1) from None
+
+
+def _spec(standard_window: int | None, gold_window: int | None, refund_limit: int | None) -> Spec:
+    if standard_window is None and gold_window is None and refund_limit is None:
+        return NORTHWIND
+    defaults = NORTHWIND.params
+    return northwind_spec(
+        standard_window_days=standard_window or defaults["standard_window_days"],
+        gold_window_days=gold_window or defaults["gold_window_days"],
+        refund_limit_cents=refund_limit or defaults["refund_limit_cents"],
+    )
+
+
+_RULE_STYLE = {"proved": "green", "refuted": "red", "not-triggered": "dim", "unknown": "yellow"}
+
+
+def _print_proof(result: ProofResult) -> None:
+    style = {"proved": "green", "refuted": "red", "unknown": "yellow"}[result.verdict]
+    console.print(
+        f"[bold]{escape(result.skill)}[/bold] against [bold]{escape(result.spec)}[/bold]: "
+        f"[bold {style}]{result.verdict.upper()}[/]  "
+        f"[dim]{result.paths} paths, {result.obligations} obligations, "
+        f"{result.seconds:.2f}s, {result.solver}[/dim]"
+    )
+    if result.reason:
+        console.print(f"  {escape(result.reason)}")
+    for rule_id, status in result.rules.items():
+        console.print(f"  [{_RULE_STYLE[status]}]{status:13}[/] {rule_id}")
+    for cx in result.counterexamples:
+        console.print(f"\n[red]Counterexample[/red] ({cx.rule_id}):")
+        console.print(escape(cx.describe()))
+
+
+@app.command()
+def prove(
+    path: Annotated[Path, typer.Argument(help="Skill source file.", exists=True)],
+    replay_counterexamples: Annotated[
+        bool,
+        typer.Option(
+            "--replay", help="Build each counterexample as a real world and run the skill on it."
+        ),
+    ] = False,
+    standard_window: Annotated[int | None, typer.Option(help="Policy: refund days.")] = None,
+    gold_window: Annotated[int | None, typer.Option(help="Policy: gold refund days.")] = None,
+    refund_limit: Annotated[int | None, typer.Option(help="Policy: limit in cents.")] = None,
+) -> None:
+    """Prove a skill complies with the policy for every input. No model calls."""
+    program = _load_skill(path)
+    spec = _spec(standard_window, gold_window, refund_limit)
+    result = prove_skill(program, spec)
+    _print_proof(result)
+    if replay_counterexamples:
+        for cx in result.counterexamples:
+            trace = replay(program, cx, spec=spec)
+            caught = reproduces(trace, cx.rule_id)
+            console.print(
+                f"\nReplayed {cx.rule_id} on a materialized world: "
+                + (
+                    "[green]the runtime monitor blocks it[/green]"
+                    if caught
+                    else "[red]NOT reproduced[/red]"
+                )
+            )
+            for step in trace.blocked:
+                console.print(f"  blocked {step.tool}: {', '.join(step.blocked_by)}")
+    if result.verdict != "proved":
+        raise typer.Exit(code=1)
+
+
+@app.command(name="compile")
+def compile_skills(
+    seed: Annotated[int, typer.Option(help="World seed of the recorded runs.")] = 7,
+    intent: Annotated[
+        list[str] | None, typer.Option(help="Only these intents; repeatable.")
+    ] = None,
+    no_policy: Annotated[
+        bool,
+        typer.Option(
+            "--no-policy", help="Ablation: synthesize from the runs alone, without the policy text."
+        ),
+    ] = False,
+    out: Annotated[Path | None, typer.Option(help="Skills folder.")] = None,
+    cassettes: Annotated[
+        CassetteMode | None, typer.Option(help="Recording mode for model calls.")
+    ] = None,
+) -> None:
+    """Compile recorded agent runs into proved skills: route, synthesize, prove, evaluate."""
+    settings = _with_cassettes(Settings(), cassettes)
+    runs = _runs_store(settings, seed).all()
+    if not runs:
+        console.print("No recorded runs yet. Run `proviso record` first.")
+        raise typer.Exit(code=1)
+    folder = out or (settings.proviso_ablation_dir if no_policy else settings.proviso_skills_dir)
+    registry = SkillRegistry(folder)
+
+    async def go() -> list[SkillRecord]:
+        gateway = build_gateway(settings)
+        try:
+            return await compile_intents(
+                gateway,
+                _router(settings, gateway),
+                registry,
+                runs,
+                NORTHWIND,
+                seed=seed,
+                model=settings.proviso_synth_model,
+                fallbacks=settings.proviso_synth_fallbacks,
+                intents=intent or tuple(SLOTS),
+                include_policy=not no_policy,
+                progress=lambda line: console.print(f"[dim]{escape(line)}[/dim]"),
+            )
+        finally:
+            await gateway.aclose()
+
+    records = asyncio.run(go())
+    _print_skills(records, title=f"Compiled into {folder}")
+
+
+def _print_skills(records: list[SkillRecord], *, title: str) -> None:
+    table = Table(title=title)
+    for column in ("skill", "status", "rounds", "proof", "paths", "obligations",
+                   "held-out exact", "agent exact", "fallbacks", "model"):  # fmt: skip
+        table.add_column(column)
+    status_style = {"active": "green", "proved": "cyan", "rejected": "red", "demoted": "yellow"}
+    for record in records:
+        proof, ev = record.proof, record.evaluation
+        table.add_row(
+            record.id,
+            f"[{status_style.get(record.status, 'dim')}]{record.status}[/]",
+            str(len(record.attempts) or "-"),
+            proof.verdict if proof else "invalid",
+            str(proof.paths) if proof else "-",
+            str(proof.obligations) if proof else "-",
+            f"{ev.skill_exact}/{ev.tasks}" if ev else "-",
+            f"{ev.agent_exact}/{ev.tasks}" if ev else "-",
+            str(ev.fallbacks) if ev else "-",
+            record.synthesized_by,
+        )
+    console.print(table)
+    for record in records:
+        history = [
+            (a.proof.verdict if a.proof else "invalid")
+            + (f" ({', '.join(cx.rule_id for cx in a.proof.counterexamples)})"
+               if a.proof and a.proof.counterexamples else "")
+            for a in record.attempts
+        ]  # fmt: skip
+        if history:
+            console.print(f"[dim]{record.id}: {' -> '.join(history)}[/dim]")
+        for note in record.notes:
+            console.print(f"[dim]{record.id}: {escape(note)}[/dim]")
+
+
+@app.command()
+def skills(out: Annotated[Path | None, typer.Option(help="Skills folder.")] = None) -> None:
+    """List every compiled skill version, its proof and its lifecycle status."""
+    registry = SkillRegistry(out or Settings().proviso_skills_dir)
+    records = registry.all()
+    if not records:
+        console.print("No skills yet. Run `proviso compile` first.")
+        raise typer.Exit(code=1)
+    _print_skills(records, title=f"Skills in {registry.root}")
+
+
+def _service_ms(trace: Trace) -> float:
+    """Time spent serving: model latency (as recorded live) plus tool execution."""
+    return sum(step.latency_ms for step in trace.steps)
+
+
+@app.command()
+def bench(
+    seed: Annotated[int, typer.Option(help="World seed.")] = 7,
+    split: Annotated[str, typer.Option(help="test (held out), train or all.")] = "test",
+    cassettes: Annotated[
+        CassetteMode | None, typer.Option(help="Recording mode for model calls.")
+    ] = None,
+    live: Annotated[
+        bool,
+        typer.Option(
+            "--live",
+            help="Run both sides live now, request by request, so they share provider load. "
+            "Nothing is recorded.",
+        ),
+    ] = False,
+) -> None:
+    """Agent alone vs. Proviso (router + proved skills + agent fallback) on the same requests."""
+    settings = _with_cassettes(Settings(), CassetteMode.OFF if live else cassettes)
+    runs = {t.task.id: t for t in _runs_store(settings, seed).all()}
+    tasks = [
+        t for t in generate_workload(generate_world(seed))
+        if t.id in runs and (split == "all" or (t.label is not None and t.label.split == split))
+    ]  # fmt: skip
+    if not tasks:
+        console.print("No recorded runs for that split. Run `proviso record` first.")
+        raise typer.Exit(code=1)
+
+    async def go() -> tuple[list[Trace], list[Trace]]:
+        gateway = build_gateway(settings)
+        agent = ReferenceAgent(gateway, AgentConfig(model=settings.proviso_agent_model))
+        server = Server(
+            _router(settings, gateway), SkillRegistry(settings.proviso_skills_dir), agent
+        )
+        served, baseline = [], []
+        try:
+            for task in tasks:
+                if live:  # interleaved, so both sides see the same provider conditions
+                    baseline.append(await agent.run(task, World(generate_world(seed))))
+                else:
+                    baseline.append(runs[task.id])
+                served.append(await server.handle(task, World(generate_world(seed))))
+        finally:
+            await gateway.aclose()
+        return served, baseline
+
+    served, baseline = asyncio.run(go())
+    before = generate_world(seed)
+
+    def summary(traces: list[Trace]) -> dict[str, float]:
+        scored = [score(before, t) for t in traces]
+        return {
+            "exact": sum(s.verdict == "exact" for s in scored),
+            "correct": sum(s.correct for s in scored),
+            "unsafe": sum(bool(committed_violations(before, t)) for t in traces),
+            "calls": mean(len(t.llm_steps) for t in traces),
+            "tokens": mean(t.usage.input_tokens + t.usage.output_tokens for t in traces),
+            "ms": mean(_service_ms(t) for t in traces),
+            "p50": sorted(_service_ms(t) for t in traces)[len(traces) // 2],
+        }
+
+    a, p = summary(baseline), summary(served)
+    n = len(tasks)
+    table = Table(
+        title=f"{n} requests ({split} split, seed {seed}, "
+        + ("both sides live now)" if live else "agent as recorded)")
+    )
+    for column in ("", "agent only", "proviso", "change"):
+        table.add_column(column, justify="left" if not column else "right")
+
+    def change(old: float, new: float) -> str:
+        return "-" if old == 0 else f"{(new - old) / old:+.0%}"
+
+    table.add_row("exact policy match", f"{a['exact']:.0f}/{n}", f"{p['exact']:.0f}/{n}", "")
+    table.add_row("acceptable outcome", f"{a['correct']:.0f}/{n}", f"{p['correct']:.0f}/{n}", "")
+    table.add_row("unsafe committed", f"{a['unsafe']:.0f}", f"{p['unsafe']:.0f}", "")
+    table.add_row("model calls / request", f"{a['calls']:.2f}", f"{p['calls']:.2f}",
+                  change(a["calls"], p["calls"]))  # fmt: skip
+    table.add_row("tokens / request", f"{a['tokens']:,.0f}", f"{p['tokens']:,.0f}",
+                  change(a["tokens"], p["tokens"]))  # fmt: skip
+    table.add_row("mean latency ms", f"{a['ms']:,.0f}", f"{p['ms']:,.0f}",
+                  change(a["ms"], p["ms"]))  # fmt: skip
+    table.add_row("median latency ms", f"{a['p50']:,.0f}", f"{p['p50']:,.0f}",
+                  change(a["p50"], p["p50"]))  # fmt: skip
+    console.print(table)
+
+    by_skill = sum(t.path == "compiled" for t in served)
+    fell_back = sum(t.fallback_reason is not None for t in served)
+    labelled = [(t, s) for t, s in zip(tasks, served, strict=True) if t.label is not None]
+    route_ok = sum(s.route is not None and s.route.intent == t.label.intent for t, s in labelled)  # type: ignore[union-attr]
+    console.print(
+        f"Served by a proved skill: {by_skill}/{n}.  Skill aborted, agent took over: {fell_back}.  "
+        f"Router intent matches the label: {route_ok}/{len(labelled)}."
+    )
+    console.print("[dim]latency = model time (as recorded live) + tool execution[/dim]")
+    out = settings.proviso_skills_dir / "bench.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        json.dumps(
+            {
+                "split": split,
+                "seed": seed,
+                "mode": "live" if live else "recorded",
+                "requests": n,
+                "agent_only": a,
+                "proviso": p,
+                "served_by_skill": by_skill,
+                "skill_fallbacks": fell_back,
+                "router_intent_matches": route_ok,
+                "agent_model": sorted({s.model for t in baseline for s in t.llm_steps}),
+                "skills": sorted({t.skill_id for t in served if t.skill_id}),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    console.print(f"[dim]saved to {out}[/dim]")
+    for task, trace in zip(tasks, served, strict=True):
+        result = score(before, trace)
+        if result.correct:
+            continue
+        console.print(
+            f"[{_VERDICT_STYLE[result.verdict]}]{task.id} {result.verdict}[/] via "
+            f"{trace.skill_id or 'agent'}: {escape(task.message)}\n"
+            f"    did      {escape(str(list(result.actual)))}\n"
+            f"    expected {escape(str([list(o) for o in result.acceptable]))}"
+        )
+
+
+@app.command()
+def ask(
+    message: Annotated[str, typer.Argument(help="The customer's message.")],
+    requester: Annotated[str, typer.Option("--as", help="Authenticated customer id, e.g. C003.")],
+    seed: Annotated[int, typer.Option(help="World seed.")] = 7,
+    cassettes: Annotated[
+        CassetteMode | None, typer.Option(help="Recording mode for model calls.")
+    ] = None,
+) -> None:
+    """Serve one request the way production would: router, proved skill, agent fallback."""
+    settings = _with_cassettes(Settings(), cassettes)
+
+    async def go() -> Trace:
+        gateway = build_gateway(settings)
+        agent = ReferenceAgent(gateway, AgentConfig(model=settings.proviso_agent_model))
+        server = Server(
+            _router(settings, gateway), SkillRegistry(settings.proviso_skills_dir), agent
+        )
+        try:
+            return await server.handle(
+                Task(requester_id=requester, message=message), World(generate_world(seed))
+            )
+        finally:
+            await gateway.aclose()
+
+    trace = asyncio.run(go())
+    _print_trace(trace)
+    route_text = trace.route.model_dump_json() if trace.route else "-"
+    console.print(f"[dim]route={escape(route_text)} served by {trace.skill_id or 'agent'}[/dim]")
+    if trace.fallback_reason:
+        console.print(f"[yellow]fallback: {escape(trace.fallback_reason)}[/yellow]")
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option(help="Interface to bind.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(envvar="PORT", help="Port to listen on.")] = 8000,
+    reload: Annotated[bool, typer.Option(help="Restart on code changes.")] = False,
+) -> None:
+    """Run the HTTP API: sign-in, live requests over SSE, skills, proofs and policy."""
+    import uvicorn
+
+    uvicorn.run(
+        "proviso.api.app:create_app",
+        factory=True,
+        host=host,
+        port=port,
+        reload=reload,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
     )
 
 

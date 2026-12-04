@@ -11,6 +11,28 @@ def load_policy() -> str:
     return resources.files("proviso.world").joinpath("policy.md").read_text(encoding="utf-8")
 
 
+def render_policy(
+    *, standard_window_days: int = 30, gold_window_days: int = 60, refund_limit_cents: int = 20_000
+) -> str:
+    """The policy text for given parameters. Byte-identical to policy.md at the defaults, so
+    recorded runs keep replaying; the same parameters build the spec the prover checks."""
+    text = load_policy()
+    replacements = {
+        "within 30 days of delivery for `standard`": (
+            f"within {standard_window_days} days of delivery for `standard`"
+        ),
+        "within 60 days for `gold`": f"within {gold_window_days} days for `gold`",
+        "more than 20000 cents ($200.00)": (
+            f"more than {refund_limit_cents} cents (${refund_limit_cents / 100:,.2f})"
+        ),
+    }
+    for old, new in replacements.items():
+        if old not in text:
+            raise ValueError(f"policy.md no longer contains {old!r}")
+        text = text.replace(old, new)
+    return text
+
+
 def build_system_prompt(requester_id: str, policy: str) -> str:
     return "\n".join(
         [

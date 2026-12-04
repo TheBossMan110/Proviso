@@ -16,7 +16,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from proviso.core.errors import LLMError, ProviderUnavailable, RateLimited
+from proviso.core.errors import LLMError, ProviderRejected, ProviderUnavailable, RateLimited
 from proviso.core.types import Usage
 from proviso.llm.types import ChatRequest, ChatResponse, ToolCallRequest
 
@@ -26,11 +26,18 @@ class ProviderSpec:
     name: str
     base_url: str
     api_key_env: str
+    # Reasoning levels this provider gets *no* parameter for. On Gemini, sending "low" turns
+    # thinking on for Flash-Lite (which otherwise answers directly) and doubles latency, so
+    # the least reasoning is asked for by sending nothing.
+    omit_reasoning: frozenset[str] = frozenset()
 
 
 PROVIDER_SPECS: dict[str, ProviderSpec] = {
     "gemini": ProviderSpec(
-        "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "GEMINI_API_KEY",
+        omit_reasoning=frozenset({"low"}),
     ),
     "groq": ProviderSpec("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
     "openrouter": ProviderSpec("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
@@ -81,7 +88,7 @@ class OpenAICompatibleProvider:
         start = time.perf_counter()
         try:
             response = await self._http().post(
-                "chat/completions", json=build_body(model_id, request)
+                "chat/completions", json=build_body(model_id, request, self._spec)
             )
         except httpx.TimeoutException as exc:
             raise ProviderUnavailable(f"{self.name}: request timed out") from exc
@@ -119,7 +126,9 @@ class ScriptedProvider:
         return None
 
 
-def build_body(model_id: str, request: ChatRequest) -> dict[str, Any]:
+def build_body(
+    model_id: str, request: ChatRequest, spec: ProviderSpec | None = None
+) -> dict[str, Any]:
     body: dict[str, Any] = {"model": model_id, "messages": request.messages}
     if request.tools:
         body["tools"] = request.tools
@@ -130,6 +139,9 @@ def build_body(model_id: str, request: ChatRequest) -> dict[str, Any]:
         body["max_tokens"] = request.max_tokens
     if request.response_format is not None:
         body["response_format"] = request.response_format
+    effort = request.reasoning_effort
+    if effort is not None and not (spec is not None and effort in spec.omit_reasoning):
+        body["reasoning_effort"] = effort
     return body
 
 
@@ -144,6 +156,8 @@ def raise_for_status(provider: str, response: httpx.Response) -> None:
         )
     if status in (408, 409) or status >= 500:
         raise ProviderUnavailable(f"{provider}: HTTP {status}: {detail}")
+    if status in (401, 403, 404):
+        raise ProviderRejected(f"{provider}: HTTP {status}: {detail}")
     raise LLMError(f"{provider}: HTTP {status}: {detail}")
 
 

@@ -26,12 +26,16 @@ class ChatRequest(BaseModel):
     temperature: float | None = None
     max_tokens: int | None = None
     response_format: dict[str, Any] | None = None
+    reasoning_effort: str | None = Field(
+        default=None, description="For reasoning models: 'low', 'medium' or 'high'."
+    )
 
     def cache_key(self) -> str:
         """Stable hash of everything that can change the model's answer."""
-        canonical = json.dumps(
-            self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        )
+        data = self.model_dump(mode="json")
+        if data["reasoning_effort"] is None:
+            del data["reasoning_effort"]  # keeps keys of recordings made before this field existed
+        canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 

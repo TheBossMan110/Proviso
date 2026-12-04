@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -35,6 +36,14 @@ class Label(BaseModel):
     order_id: str | None = None
     new_address: str | None = None
     split: Literal["train", "test"] = "train"
+
+
+class Route(BaseModel):
+    """What the router read from a message. Untrusted: produced by a model from customer text."""
+
+    intent: Intent = "other"
+    order_id: str | None = None
+    new_address: str | None = None
 
 
 class Task(BaseModel):
@@ -148,6 +157,11 @@ class Trace(BaseModel):
     status: RunStatus = RunStatus.COMPLETED
     error: str | None = None
     commit: CommitRecord | None = None
+    route: Route | None = None
+    skill_id: str | None = None
+    fallback_reason: str | None = Field(
+        default=None, description="Why a compiled skill handed this request to the agent."
+    )
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     latency_ms: float = 0.0
 
@@ -179,3 +193,7 @@ class Trace(BaseModel):
         for step in self.llm_steps:
             total = total + step.usage
         return total
+
+
+StepListener = Callable[[Step], None]
+"""Called with each step as it happens, so a UI can stream a request live."""

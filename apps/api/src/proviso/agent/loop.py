@@ -15,7 +15,7 @@ from typing import Any
 
 from proviso.agent.prompts import build_system_prompt, load_policy, wrap_customer_message
 from proviso.core.errors import LLMError
-from proviso.core.types import LLMStep, RunStatus, Task, ToolStep, Trace
+from proviso.core.types import LLMStep, RunStatus, Step, StepListener, Task, ToolStep, Trace
 from proviso.execution.transaction import Transaction
 from proviso.llm.gateway import LLMGateway
 from proviso.llm.types import ChatRequest, ChatResponse
@@ -52,7 +52,12 @@ class ReferenceAgent:
         self._policy = policy if policy is not None else load_policy()
         self._tools = [spec.openai_tool() for spec in registry.values()]
 
-    async def run(self, task: Task, world: World) -> Trace:
+    async def run(self, task: Task, world: World, *, on_step: StepListener | None = None) -> Trace:
+        def record(step: Step) -> None:
+            trace.steps.append(step)
+            if on_step is not None:
+                on_step(step)
+
         txn = Transaction(world, task.requester_id, spec=self._spec, registry=self._registry)
         trace = Trace(task=task, model=self._config.model, world_seed=world.seed)
         messages: list[dict[str, Any]] = [
@@ -72,7 +77,7 @@ class ReferenceAgent:
                     ),
                     fallbacks=self._config.fallbacks,
                 )
-                trace.steps.append(
+                record(
                     LLMStep(
                         model=response.model,
                         usage=response.usage,
@@ -88,7 +93,7 @@ class ReferenceAgent:
                 messages.append(assistant_message(response))
                 for call in response.tool_calls:
                     step = txn.execute(call.id, call.name, call.arguments)
-                    trace.steps.append(step)
+                    record(step)
                     messages.append(
                         {
                             "role": "tool",
