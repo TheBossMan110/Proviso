@@ -1,0 +1,41 @@
+# Render blueprint for the API. The frontend (apps/web) deploys to Vercel.
+# Secrets marked sync: false are entered in the Render dashboard, never committed.
+services:
+  - type: web
+    name: proviso-api
+    runtime: docker
+    plan: free
+    dockerContext: ./apps/api
+    dockerfilePath: ./apps/api/Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    buildFilter:
+      paths:
+        - apps/api/**
+    envVars:
+      - key: PROVISO_JWT_SECRET
+        generateValue: true
+      - key: PROVISO_DATABASE_URL # Neon: the postgres://... connection string
+        sync: false
+      - key: PROVISO_API_URL # this service's public URL
+        sync: false
+      - key: PROVISO_WEB_URL # the Vercel URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: CEREBRAS_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: PROVISO_OPERATOR_LOGINS # JSON list of GitHub logins, e.g. ["octocat"]
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: PROVISO_EMAIL_REDIRECT
+        sync: false

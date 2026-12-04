@@ -1,0 +1,10 @@
+.env
+.env.*
+.venv
+.proviso
+**/__pycache__
+.mypy_cache
+.pytest_cache
+.ruff_cache
+tests
+*.egg-info

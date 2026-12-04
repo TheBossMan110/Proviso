@@ -1,0 +1,239 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink-950: #05070c;
+  --color-ink-900: #080b12;
+  --color-ink-850: #0b0f18;
+  --color-ink-800: #0f1420;
+  --color-ink-700: #161d2d;
+  --color-ink-600: #1f2840;
+  --color-line: rgb(148 163 184 / 0.12);
+  --color-line-strong: rgb(148 163 184 / 0.22);
+  --color-fg: #e8ebf3;
+  --color-muted: #9099ae;
+  --color-faint: #5d667b;
+
+  --color-proved: #34d399;
+  --color-proved-soft: rgb(52 211 153 / 0.12);
+  --color-agent: #fbbf24;
+  --color-agent-soft: rgb(251 191 36 / 0.12);
+  --color-blocked: #fb7185;
+  --color-blocked-soft: rgb(251 113 133 / 0.12);
+  --color-info: #38bdf8;
+  --color-info-soft: rgb(56 189 248 / 0.12);
+  --color-violet: #a78bfa;
+  --color-violet-soft: rgb(167 139 250 / 0.12);
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+
+  --animate-pulse-soft: pulse-soft 2.4s ease-in-out infinite;
+  --animate-shimmer: shimmer 2.2s linear infinite;
+  --animate-dash: dash 1.6s linear infinite;
+  --animate-aurora: aurora 16s ease-in-out infinite alternate;
+  --animate-rise: rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-blink: blink 1s step-end infinite;
+}
+
+@keyframes aurora {
+  from {
+    transform: translate3d(-6%, -4%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(6%, 5%, 0) scale(1.1);
+  }
+}
+
+/* Above-the-fold entrance: plain CSS, so it plays on first paint without waiting for JS. */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--color-ink-950);
+  color: var(--color-fg);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: rgb(52 211 153 / 0.3);
+}
+
+/* The page backdrop: a faint grid with two soft glows. */
+.backdrop {
+  background-image:
+    radial-gradient(60rem 30rem at 15% -10%, rgb(52 211 153 / 0.10), transparent 60%),
+    radial-gradient(50rem 30rem at 95% 0%, rgb(56 189 248 / 0.08), transparent 60%),
+    linear-gradient(to right, rgb(148 163 184 / 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(148 163 184 / 0.045) 1px, transparent 1px);
+  background-size:
+    auto,
+    auto,
+    44px 44px,
+    44px 44px;
+}
+
+.text-gradient {
+  background: linear-gradient(100deg, #6ee7b7 0%, #34d399 35%, #38bdf8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.glass {
+  background: linear-gradient(180deg, rgb(19 25 39 / 0.78), rgb(11 15 24 / 0.78));
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--color-line);
+}
+
+.ring-glow {
+  box-shadow:
+    0 0 0 1px rgb(52 211 153 / 0.25),
+    0 10px 40px -10px rgb(52 211 153 / 0.35);
+}
+
+.shimmer {
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.06), transparent);
+  background-size: 200% 100%;
+  animation: var(--animate-shimmer);
+}
+
+.scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.25) transparent;
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  tab-size: 4;
+}
+
+.tok-kw {
+  color: #c4b5fd;
+}
+.tok-str {
+  color: #86efac;
+}
+.tok-num {
+  color: #fdba74;
+}
+.tok-fn {
+  color: #7dd3fc;
+}
+.tok-tool {
+  color: #fbbf24;
+}
+.tok-cmt {
+  color: #5d667b;
+  font-style: italic;
+}
+.tok-const {
+  color: #f9a8d4;
+}
+
+/* Cards that respond to the pointer: transform and shadow only, so it stays on the GPU. */
+.lift {
+  transition:
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.25s,
+    box-shadow 0.25s;
+}
+.lift:hover {
+  transform: translateY(-3px);
+  border-color: var(--color-line-strong);
+  box-shadow: 0 18px 40px -22px rgb(52 211 153 / 0.35);
+}
+
+/* Soft moving light behind the hero. */
+.aurora {
+  position: absolute;
+  inset: -20% -10% auto;
+  height: 70vh;
+  pointer-events: none;
+  background:
+    radial-gradient(40% 50% at 25% 35%, rgb(52 211 153 / 0.16), transparent 70%),
+    radial-gradient(35% 45% at 75% 30%, rgb(56 189 248 / 0.13), transparent 70%),
+    radial-gradient(30% 40% at 55% 70%, rgb(167 139 250 / 0.08), transparent 70%);
+  filter: blur(20px);
+  animation: var(--animate-aurora);
+  will-change: transform;
+}
+
+/* Gradient hairline border for featured cards. */
+.edge {
+  position: relative;
+}
+.edge::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(140deg, rgb(52 211 153 / 0.55), rgb(56 189 248 / 0.25) 40%, transparent 70%);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

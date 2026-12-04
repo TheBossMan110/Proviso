@@ -1,0 +1,16 @@
+name: keep-alive
+
+# Render's free plan sleeps after 15 idle minutes, and the first request then takes about a
+# minute. During judging, ping the API every 10 minutes. Set the repository variable API_URL
+# (Settings -> Secrets and variables -> Actions -> Variables) to turn this on.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    if: ${{ vars.API_URL != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS --max-time 120 "${{ vars.API_URL }}/api/health"
